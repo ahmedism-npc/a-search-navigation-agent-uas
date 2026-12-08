@@ -14,7 +14,8 @@ import sys
 import time
 import heapq
 from collections import deque
-from typing import Dict, List, Tuple, Optional, Any, Union
+from itertools import permutations
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 # Tambahkan direktori modul ke sys.path
 _current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -23,6 +24,11 @@ if _current_dir not in sys.path:
 
 from gedung import Gedung
 from campus_network import CampusGraph
+
+PAIR_COST_MATCH = "BIAYA COCOK"
+PAIR_COST_MISMATCH = "BIAYA BERBEDA"
+PAIR_UNREACHABLE = "TIDAK TERJANGKAU"
+PAIR_REACHABILITY_MISMATCH = "STATUS RUTE BERBEDA"
 
 
 def astar_search(
@@ -330,7 +336,11 @@ def compare_algorithms(
     }
 
 
-def verify_all_pairs(graph: CampusGraph) -> Dict[str, Any]:
+def verify_all_pairs(
+    graph: CampusGraph,
+    *,
+    on_pair: Optional[Callable[[Gedung, Gedung, str, Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
     """
     Verifikasi komparatif menyeluruh seluruh pasangan gedung (u != v).
     Untuk 36 gedung, terdapat 36 x 35 = 1.260 pasangan uji.
@@ -338,9 +348,11 @@ def verify_all_pairs(graph: CampusGraph) -> Dict[str, Any]:
     Memvalidasi:
     1. Kesesuaian optimalitas biaya A* vs UCS (0 mismatch).
     2. Efisiensi ekspansi simpul A* terhadap UCS.
-    3. Jumlah pasangan di mana rute BFS menghasilkan jarak meter suboptimal.
+    3. Jumlah pasangan di mana rute BFS lebih panjang daripada UCS.
+
+    Jika diberikan, on_pair menerima gedung asal, tujuan, status A* vs UCS,
+    dan hasil perbandingan ketiga algoritma untuk setiap pasangan.
     """
-    all_gedung = list(graph.gedung_dict.values())
     total_tested = 0
     both_successful = 0
     both_unreachable = 0
@@ -356,52 +368,53 @@ def verify_all_pairs(graph: CampusGraph) -> Dict[str, Any]:
     total_time_astar_ms = 0.0
     total_time_ucs_ms = 0.0
 
+    bfs_compared = 0
     bfs_suboptimal_count = 0
 
-    for u in all_gedung:
-        for v in all_gedung:
-            if u != v:
-                total_tested += 1
-                res_a = astar_search(graph, u, v)
-                res_u = ucs_search(graph, u, v)
-                res_b = bfs_search(graph, u, v)
+    for u, v in permutations(graph.gedung_dict.values(), 2):
+        total_tested += 1
+        comparison = compare_algorithms(graph, u, v)
+        res_a = comparison["astar"]
+        res_u = comparison["ucs"]
+        res_b = comparison["bfs"]
+        succ_a = res_a["success"]
+        succ_u = res_u["success"]
 
-                succ_a = res_a["success"]
-                succ_u = res_u["success"]
+        if succ_a != succ_u:
+            reachability_mismatches += 1
+            status = PAIR_REACHABILITY_MISMATCH
+        elif not succ_a:
+            both_unreachable += 1
+            status = PAIR_UNREACHABLE
+        else:
+            both_successful += 1
+            if comparison["cost_match_astar_ucs"]:
+                status = PAIR_COST_MATCH
+            else:
+                cost_mismatches += 1
+                status = PAIR_COST_MISMATCH
 
-                if succ_a != succ_u:
-                    reachability_mismatches += 1
-                    continue
+            exp_a = res_a["nodes_expanded"]
+            exp_u = res_u["nodes_expanded"]
+            total_exp_astar += exp_a
+            total_exp_ucs += exp_u
+            total_time_astar_ms += res_a["execution_time_ms"]
+            total_time_ucs_ms += res_u["execution_time_ms"]
 
-                if not succ_a:
-                    both_unreachable += 1
-                    continue
+            if exp_a < exp_u:
+                astar_fewer += 1
+            elif exp_a == exp_u:
+                astar_equal += 1
+            else:
+                astar_more += 1
 
-                both_successful += 1
-                cost_a = res_a["total_distance_meters"]
-                cost_u = res_u["total_distance_meters"]
+        if succ_u and res_b["success"]:
+            bfs_compared += 1
+            if res_b["total_cost"] - res_u["total_cost"] > 1e-5:
+                bfs_suboptimal_count += 1
 
-                if abs(cost_a - cost_u) > 1e-5:
-                    cost_mismatches += 1
-
-                exp_a = res_a["nodes_expanded"]
-                exp_u = res_u["nodes_expanded"]
-                total_exp_astar += exp_a
-                total_exp_ucs += exp_u
-                
-                total_time_astar_ms += res_a["execution_time_ms"]
-                total_time_ucs_ms += res_u["execution_time_ms"]
-
-                if exp_a < exp_u:
-                    astar_fewer += 1
-                elif exp_a == exp_u:
-                    astar_equal += 1
-                else:
-                    astar_more += 1
-
-                # Uji apakah BFS menghasilkan rute meter yang lebih panjang
-                if res_b["success"] and (res_b["total_distance_meters"] - cost_a) > 1e-4:
-                    bfs_suboptimal_count += 1
+        if on_pair is not None:
+            on_pair(u, v, status, comparison)
 
     reduction_pct = (
         ((total_exp_ucs - total_exp_astar) / total_exp_ucs) * 100.0
@@ -422,31 +435,57 @@ def verify_all_pairs(graph: CampusGraph) -> Dict[str, Any]:
         "reduction_pct": round(reduction_pct, 1),
         "avg_time_astar_ms": round(total_time_astar_ms / both_successful, 3) if both_successful else 0.0,
         "avg_time_ucs_ms": round(total_time_ucs_ms / both_successful, 3) if both_successful else 0.0,
+        "bfs_compared": bfs_compared,
         "bfs_suboptimal_count": bfs_suboptimal_count,
-        "bfs_suboptimal_pct": round((bfs_suboptimal_count / both_successful) * 100.0, 1) if both_successful else 0.0
+        "bfs_suboptimal_pct": round(bfs_suboptimal_count / bfs_compared * 100.0, 1) if bfs_compared else 0.0
     }
+
+
+def verification_summary(stats: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Format ringkasan verifikasi untuk CLI dan GUI dengan pembagi yang sama."""
+    def ratio(count: int, total: int) -> str:
+        return f"{count}/{total} ({count / total:.1%})" if total else f"{count}/0 (n/a)"
+
+    total = stats["total_pairs"]
+    reachable = stats["both_successful"]
+    matches = reachable - stats["cost_mismatches"]
+    metrics = [
+        ("Total pasangan diuji", str(total)),
+        ("Terjangkau oleh A* dan UCS", ratio(reachable, total)),
+        ("Tak terjangkau oleh keduanya", ratio(stats["both_unreachable"], total)),
+        ("Status rute A* dan UCS berbeda", ratio(stats["reachability_mismatches"], total)),
+        ("Biaya A* cocok dengan UCS", ratio(matches, reachable)),
+        ("Biaya A* berbeda dari UCS", ratio(stats["cost_mismatches"], reachable)),
+        ("Ekspansi A* lebih sedikit", ratio(stats["astar_fewer"], reachable)),
+        ("Ekspansi A* sama banyak", ratio(stats["astar_equal"], reachable)),
+        ("Ekspansi A* lebih banyak", ratio(stats["astar_more"], reachable)),
+        ("Total ekspansi A* / UCS", f"{stats['total_exp_astar']} / {stats['total_exp_ucs']}"),
+    ]
+    if stats["total_exp_ucs"]:
+        metrics.append(("Pengurangan ekspansi A*", f"{stats['reduction_pct']:.1f}%"))
+    metrics.append(("Rute BFS lebih panjang dari UCS", ratio(stats["bfs_suboptimal_count"], stats["bfs_compared"])))
+    return metrics
+
+
+def print_verification_report(graph: CampusGraph) -> None:
+    """Tampilkan log tiap pasangan dan ringkasan verifikasi A*, UCS, dan BFS."""
+    def print_pair(u: Gedung, v: Gedung, status: str, comparison: Dict[str, Any]) -> None:
+        metrics = []
+        for label, key in (("A*", "astar"), ("UCS", "ucs"), ("BFS", "bfs")):
+            result = comparison[key]
+            cost = result["total_cost"]
+            distance = f"{cost:.2f} m" if result["success"] else "tidak terjangkau"
+            metrics.append(f"{label}: {distance}, {result['nodes_expanded']} ekspansi")
+        print(f"[{u.id:02d}] {u.nama} -> [{v.id:02d}] {v.nama} | {status} | {' | '.join(metrics)}")
+
+    print("=== LOG VERIFIKASI SEMUA PASANGAN GEDUNG ===")
+    stats = verify_all_pairs(graph, on_pair=print_pair)
+    print("\n=== RINGKASAN VERIFIKASI ===")
+    for label, value in verification_summary(stats):
+        print(f"{label:<32} : {value}")
 
 
 if __name__ == "__main__":
     from campus_network import create_default_campus_graph
-    
-    graph = create_default_campus_graph()
-    print("Menjalankan verifikasi komparatif seluruh pasangan (All-Pairs 1.260 rute)...")
-    t0 = time.time()
-    stats = verify_all_pairs(graph)
-    durasi = time.time() - t0
-    
-    print("=" * 70)
-    print("  HASIL VERIFIKASI MENYELURUH ALL-PAIRS (36 GEDUNG KAMPUS 1 UIN MALANG)")
-    print("=" * 70)
-    print(f"Total Pasangan Diuji       : {stats['total_pairs']} pasangan ({durasi:.2f} detik)")
-    print(f"Pasangan Berhasil (Sukses) : {stats['both_successful']} pasangan (100.0%)")
-    print(f"Ketidaksesuaian Biaya      : {stats['cost_mismatches']} mismatch (A* 100% Identik Biaya dengan UCS)")
-    print(f"A* Ekspansi Lebih Sedikit  : {stats['astar_fewer']} pasangan ({stats['astar_fewer']/stats['both_successful']*100:.1f}%)")
-    print(f"A* Ekspansi Sama Banyak    : {stats['astar_equal']} pasangan ({stats['astar_equal']/stats['both_successful']*100:.1f}%)")
-    print(f"A* Ekspansi Lebih Banyak   : {stats['astar_more']} pasangan (0.0%)")
-    print(f"Total Simpul Diekspansi A* : {stats['total_exp_astar']} simpul (rata-rata {stats['total_exp_astar']/stats['both_successful']:.1f}/rute)")
-    print(f"Total Simpul Diekspansi UCS: {stats['total_exp_ucs']} simpul (rata-rata {stats['total_exp_ucs']/stats['both_successful']:.1f}/rute)")
-    print(f"Penghematan Simpul A*      : {stats['reduction_pct']}% lebih efisien dari UCS")
-    print(f"Rute BFS Suboptimal Jarak  : {stats['bfs_suboptimal_count']} pasangan ({stats['bfs_suboptimal_pct']}%) terbukti tidak optimal")
-    print("=" * 70)
+
+    print_verification_report(create_default_campus_graph())

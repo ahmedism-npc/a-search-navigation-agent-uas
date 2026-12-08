@@ -21,13 +21,12 @@ if _current_dir not in sys.path:
     sys.path.insert(0, _current_dir)
 
 import argparse
-from typing import Optional, List, Dict, Union, Any
+from typing import Optional, List, Dict
 
-# Gunakan backend non-interaktif 'Agg' agar rendering ke PNG berjalan mulus di terminal
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator
 
 from gedung import Gedung
 from campus_network import CampusGraph, create_default_campus_graph
@@ -57,12 +56,15 @@ COLOR_PALETTE: Dict[str, str] = {
 }
 
 
-def plot_campus_network(
+def create_campus_figure(
     graph: CampusGraph,
     path_gedung: Optional[List[Gedung]] = None,
-    output_path: str = "peta_kampus_rute.png",
-    title: Optional[str] = None
-) -> str:
+    title: Optional[str] = None,
+    algorithm: str = "A*",
+    *,
+    compact: bool = False,
+    figure: Optional[Figure] = None,
+) -> Figure:
     """
     Menggambar peta spasial 2D jaringan jalan Kampus 1 UIN Maulana Malik Ibrahim Malang.
     
@@ -71,19 +73,26 @@ def plot_campus_network(
     - Seluruh ruas jalan digambar sebagai garis koneksi abu-abu.
     - Sisi jalan yang ditutup sementara digambar dengan garis putus-putus merah.
     - 36 simpul gedung digambar dengan warna berbeda sesuai kategori fasilitas.
-    - Rute A* disorot tebal dengan warna merah menyala (#DC2626) dan penanda simpul rute.
+    - Rute terpilih disorot merah dengan penanda simpul rute.
     - Simpul awal ditandai hijau (#16A34A), simpul tujuan ditandai emas (#F59E0B).
     
     Parameter:
         graph: Objek CampusGraph aktif
-        path_gedung: Daftar objek Gedung rute solusi A* (opsional)
-        output_path: Jalur penyimpanan berkas gambar PNG
+        path_gedung: Daftar objek Gedung pada rute terpilih (opsional)
         title: Judul plot (opsional)
+        algorithm: Nama algoritma untuk judul dan legenda rute
+        compact: Ringkas label dan legenda untuk panel pratinjau
+        figure: Figure yang dapat digambar ulang di kanvas yang sama
         
     Kembalian:
-        Jalur absolut berkas gambar yang dihasilkan.
+        Figure yang dapat ditampilkan langsung atau disimpan sebagai PNG.
     """
-    fig, ax = plt.subplots(figsize=(15, 12), dpi=250)
+    if figure is None:
+        figure = Figure(figsize=(15, 12), dpi=100, constrained_layout=True)
+    else:
+        figure.clear()
+    fig = figure
+    ax = fig.add_subplot()
     fig.patch.set_facecolor('#F8FAFC')
     ax.set_facecolor('#FFFFFF')
 
@@ -101,7 +110,7 @@ def plot_campus_network(
         )
 
     # 2. Gambar ruas jalan yang ditutup (jika ada)
-    for (u_id, v_id) in graph.closed_edges:
+    for u_id, v_id in graph.closed_edges:
         g_u = graph.gedung_dict[u_id]
         g_v = graph.gedung_dict[v_id]
         ax.plot(
@@ -112,11 +121,9 @@ def plot_campus_network(
             linestyle='--',
             alpha=0.8,
             zorder=2,
-            label="Jalan Ditutup" if u_id == list(graph.closed_edges.keys())[0][0] else ""
         )
 
-    # 3. Gambar sorotan rute solusi A* (jika ada)
-    path_edges_set = set()
+    # 3. Gambar sorotan rute terpilih
     if path_gedung and len(path_gedung) > 1:
         path_lons = [g.longitude for g in path_gedung]
         path_lats = [g.latitude for g in path_gedung]
@@ -131,14 +138,13 @@ def plot_campus_network(
             solid_capstyle='round',
             alpha=0.95,
             zorder=5,
-            label="Rute Solusi A* Search"
         )
-
-        for i in range(len(path_gedung) - 1):
-            path_edges_set.add((min(path_gedung[i].id, path_gedung[i+1].id), max(path_gedung[i].id, path_gedung[i+1].id)))
 
     # 4. Gambar simpul 36 gedung
     categories_present = set()
+    endpoints = (path_gedung[0], path_gedung[-1]) if path_gedung else ()
+    longitudes = [building.longitude for building in graph.gedung_dict.values()]
+    east_side = min(longitudes, default=0) * 0.25 + max(longitudes, default=0) * 0.75
     for g in graph.gedung_dict.values():
         color = COLOR_PALETTE.get(g.kategori, "#64748B")
         categories_present.add((g.kategori, color))
@@ -164,19 +170,22 @@ def plot_campus_network(
         if len(short_name) > 18:
             short_name = short_name[:16] + ".."
             
-        label_text = f"[{g.id}] {short_name}"
+        label_text = f"[{g.id}]" if compact and g not in endpoints else f"[{g.id}] {short_name}"
         
         # Penyesuaian posisi teks agar tidak saling tumpang tindih
-        dx = 0.00004
+        from_right = g.longitude > east_side
+        dx = -0.00004 if from_right else 0.00004
         dy = 0.00003 if g.id % 2 == 0 else -0.00004
         
         ax.text(
             g.longitude + dx,
             g.latitude + dy,
             label_text,
+            ha='right' if from_right else 'left',
             fontsize=7.2,
             fontweight='bold' if is_in_path else 'normal',
             color='#0F172A' if is_in_path else '#475569',
+            clip_on=True,
             bbox=dict(
                 boxstyle="round,pad=0.18",
                 facecolor="#FEF2F2" if is_in_path else "#F8FAFC",
@@ -225,13 +234,16 @@ def plot_campus_network(
     ax.grid(True, linestyle=':', alpha=0.5, color='#94A3B8')
 
     # Format angka desimal pada tick
-    ax.xaxis.set_major_formatter(plt.FormatStrFormatter('%.4f'))
-    ax.yaxis.set_major_formatter(plt.FormatStrFormatter('%.4f'))
+    ax.xaxis.set_major_formatter(FormatStrFormatter('%.4f'))
+    ax.yaxis.set_major_formatter(FormatStrFormatter('%.4f'))
+    if compact:
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
 
     # 7. Judul dan Keterangan
     if title is None:
         if path_gedung:
-            title = f"Peta Geospasial Kampus 1 UIN Malang — Navigasi A* Search [{path_gedung[0].nama} -> {path_gedung[-1].nama}]"
+            title = f"Peta Kampus 1 UIN Malang — Rute {algorithm} [{path_gedung[0].nama} -> {path_gedung[-1].nama}]"
         else:
             title = "Peta Geospasial Topologi Jaringan Jalan Kampus 1 UIN Maulana Malik Ibrahim Malang"
 
@@ -242,9 +254,12 @@ def plot_campus_network(
     
     # Elemen rute & penanda
     if path_gedung and len(path_gedung) > 1:
-        legend_elements.append(
-            mpatches.Patch(color='#DC2626', label=f"Rute A* ({len(path_gedung)-1} ruas)")
-        )
+        legend_elements.append(mpatches.Patch(color='#DC2626', label=f"Rute {algorithm} ({len(path_gedung)-1} ruas)"))
+    if path_gedung:
+        legend_elements.extend([
+            Line2D([], [], linestyle='None', marker='o', color='#16A34A', label=f"Asal [{path_gedung[0].id}]"),
+            Line2D([], [], linestyle='None', marker='*', color='#F59E0B', label=f"Tujuan [{path_gedung[-1].id}]"),
+        ])
     legend_elements.append(
         mpatches.Patch(color='#CBD5E1', label=f"Ruas Jalan ({len(graph.active_edges)} jalur aktif)")
     )
@@ -253,27 +268,32 @@ def plot_campus_network(
             mpatches.Patch(color='#EF4444', label=f"Jalan Ditutup ({len(graph.closed_edges)} rintangan)")
         )
 
-    # Elemen kategori gedung
-    category_patches = [
-        mpatches.Patch(color=c, label=kat)
-        for kat, c in sorted(categories_present)
-    ]
-
-    # Buat dua legenda terpisah atau gabungkan
-    all_legends = legend_elements + category_patches
+    if not compact:
+        legend_elements.extend(mpatches.Patch(color=color, label=category)
+                               for category, color in sorted(categories_present))
     ax.legend(
-        handles=all_legends,
+        handles=legend_elements,
         loc='upper left',
         bbox_to_anchor=(1.01, 1.0),
         fontsize=8.0,
         frameon=True,
         facecolor='#FFFFFF',
         edgecolor='#CBD5E1',
-        title="Legenda Fasilitas & Jalur",
+        title="Legenda" if compact else "Legenda Fasilitas & Jalur",
         title_fontsize=9.0
     )
 
-    plt.tight_layout()
+    return fig
+
+
+def plot_campus_network(
+    graph: CampusGraph,
+    path_gedung: Optional[List[Gedung]] = None,
+    output_path: str = "peta_kampus_rute.png",
+    title: Optional[str] = None,
+) -> str:
+    """Simpan peta jaringan atau rute A* ke PNG untuk pemanggil CLI."""
+    fig = create_campus_figure(graph, path_gedung, title)
 
     # Simpan ke file gambar (pastikan jalur relatif disimpan di direktori modul project)
     if not os.path.isabs(output_path):
@@ -281,8 +301,7 @@ def plot_campus_network(
     else:
         abs_output = os.path.abspath(output_path)
     os.makedirs(os.path.dirname(abs_output), exist_ok=True)
-    plt.savefig(abs_output, bbox_inches='tight', dpi=250)
-    plt.close(fig)
+    fig.savefig(abs_output, bbox_inches='tight', dpi=250)
 
     return abs_output
 

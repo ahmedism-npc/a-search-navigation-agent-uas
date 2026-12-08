@@ -13,7 +13,10 @@ import os
 import sys
 import math
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from typing import Dict, List, Set, Tuple
+from unittest.mock import patch
 
 # Tambahkan direktori modul ke sys.path agar dapat dieksekusi dari mana saja
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +25,7 @@ if current_dir not in sys.path:
 
 from gedung import Gedung, hitung_haversine, load_gedung_from_excel
 from campus_network import CampusGraph, create_default_campus_graph, DEFAULT_CAMPUS_EDGES
+from main_uas_demo import main
 from search_engine import (
     astar_search,
     ucs_search,
@@ -194,6 +198,13 @@ class TestCampusNetworkUAS(unittest.TestCase):
         self.assertEqual(res3["path_ids"][-1], 29)
         # Verifikasi biaya A* identik dengan UCS pada Skenario 3
         res3_ucs = ucs_search(self.graph, 1, 29)
+        for result in (res1, res2, res3):
+            print(
+                f"[SKENARIO RUTE] {result['start'].nama} -> {result['goal'].nama}: "
+                f"A* {result['total_distance_meters']:.1f} m, {result['hop_count']} ruas",
+                flush=True,
+            )
+        print(f"[SKENARIO RUTE] Pembanding UCS untuk rute jauh: {res3_ucs['total_distance_meters']} m", flush=True)
         self.assertAlmostEqual(res3["total_distance_meters"], res3_ucs["total_distance_meters"], places=2)
 
     def test_all_pairs_exhaustive_verification(self):
@@ -204,6 +215,13 @@ class TestCampusNetworkUAS(unittest.TestCase):
         3. A* menghemat ekspansi simpul > 50%.
         """
         stats = verify_all_pairs(self.graph)
+        print(
+            f"[ALL-PAIRS] {stats['both_successful']}/{stats['total_pairs']} pasangan terjangkau; "
+            f"{stats['cost_mismatches']} beda biaya, {stats['reachability_mismatches']} beda status. "
+            f"Ekspansi A*/UCS: {stats['total_exp_astar']}/{stats['total_exp_ucs']} "
+            f"(pengurangan {stats['reduction_pct']:.1f}%).",
+            flush=True,
+        )
         self.assertEqual(stats["total_pairs"], 1260)
         self.assertEqual(stats["both_successful"], 1260)
         self.assertEqual(stats["cost_mismatches"], 0, "Biaya rute A* harus 100% identik dengan UCS!")
@@ -217,10 +235,65 @@ class TestCampusNetworkUAS(unittest.TestCase):
         karena BFS hanya meminimalkan jumlah langkah (hop count) tanpa orientasi bobot.
         """
         stats = verify_all_pairs(self.graph)
+        print(
+            f"[BFS] Rute lebih panjang daripada UCS: "
+            f"{stats['bfs_suboptimal_count']}/{stats['bfs_compared']} ({stats['bfs_suboptimal_pct']:.1f}%).",
+            flush=True,
+        )
         self.assertTrue(
             stats["bfs_suboptimal_count"] > 0,
             "Harus terdapat pasangan di mana BFS menghasilkan rute meter yang tidak optimal!"
         )
+
+    def test_verify_all_cli_logs_partial_and_unreachable_graphs(self):
+        buildings = {gid: self.gedung_dict[gid] for gid in (1, 2, 3)}
+        cases = (
+            (CampusGraph(buildings, [(1, 2)]), 6, 2, "2/6 (33.3%)", "2/2 (100.0%)"),
+            (CampusGraph(buildings, []), 6, 0, "0/6 (0.0%)", "0/0 (n/a)"),
+            (CampusGraph({1: buildings[1]}, []), 0, 0, "0/0 (n/a)", "0/0 (n/a)"),
+        )
+        for graph, total, reachable, reachability, cost_match in cases:
+            with self.subTest(total=total, reachable=reachable):
+                output = StringIO()
+                with patch.object(sys, "argv", ["main_uas_demo.py", "--verify-all"]), \
+                     patch("main_uas_demo.create_default_campus_graph", return_value=graph), \
+                     redirect_stdout(output):
+                    main()
+
+                lines = output.getvalue().splitlines()
+                pair_logs = [line for line in lines if line.startswith("[")]
+                self.assertEqual(len(pair_logs), total)
+                self.assertEqual(sum("BIAYA COCOK" in line for line in pair_logs), reachable)
+                self.assertEqual(sum("TIDAK TERJANGKAU" in line for line in pair_logs), total - reachable)
+                self.assertTrue(all("A*:" in line and "UCS:" in line and "BFS:" in line for line in pair_logs))
+                summary = {label.strip(): value.strip() for label, value in
+                           (line.split(":", 1) for line in lines if not line.startswith("[") and ":" in line)}
+                self.assertEqual(summary["Terjangkau oleh A* dan UCS"], reachability)
+                self.assertEqual(summary["Biaya A* cocok dengan UCS"], cost_match)
+
+    def test_verify_all_cli_reports_cost_and_reachability_mismatches(self):
+        graph = CampusGraph({gid: self.gedung_dict[gid] for gid in (1, 2)}, [(1, 2)])
+
+        def mismatched_astar(graph, start, goal):
+            result = astar_search(graph, start, goal)
+            if start.id == 1:
+                cost = result["total_cost"] - 1
+                return {**result, "total_cost": cost, "total_distance_meters": cost}
+            return {**result, "success": False, "total_cost": None, "total_distance_meters": None}
+
+        output = StringIO()
+        with patch.object(sys, "argv", ["main_uas_demo.py", "--verify-all"]), \
+             patch("main_uas_demo.create_default_campus_graph", return_value=graph), \
+             patch("search_engine.astar_search", side_effect=mismatched_astar), \
+             redirect_stdout(output):
+            main()
+
+        report = output.getvalue()
+        self.assertIn("| BIAYA BERBEDA |", report)
+        self.assertIn("| STATUS RUTE BERBEDA |", report)
+        self.assertRegex(report, r"Biaya A\* berbeda dari UCS\s+: 1/1 \(100\.0%\)")
+        self.assertRegex(report, r"Status rute A\* dan UCS berbeda\s+: 1/2 \(50\.0%\)")
+        self.assertRegex(report, r"Rute BFS lebih panjang dari UCS\s+: 0/2 \(0\.0%\)")
 
     # =========================================================================
     # 5. SIMULASI RINTANGAN DINAMIS (DYNAMIC OBSTACLE & RE-ROUTING)
@@ -260,6 +333,10 @@ class TestCampusNetworkUAS(unittest.TestCase):
 
         # 5. Rute kembali optimal ke jalur langsung
         rute_pulih = astar_search(self.graph, 13, 18)
+        for kondisi, result in (("awal", rute_awal), ("ditutup", rute_memutar), ("dibuka kembali", rute_pulih)):
+            route = " -> ".join(result["path_names"]) if result["success"] else "tidak terjangkau"
+            distance = f" ({result['total_distance_meters']:.1f} m)" if result["success"] else ""
+            print(f"[PENUTUPAN JALAN] {kondisi}: {route}{distance}", flush=True)
         self.assertEqual(rute_pulih["path_ids"], [13, 18])
         self.assertAlmostEqual(rute_pulih["total_distance_meters"], biaya_awal, places=2)
 
@@ -366,17 +443,22 @@ class TestCampusNetworkUAS(unittest.TestCase):
 
         try:
             res_a = astar_search(self.graph, 1, 4)
+            res_u = ucs_search(self.graph, 1, 4)
+            res_b = bfs_search(self.graph, 1, 4)
+            print(
+                "[GRAF TERPUTUS] Rute 1 -> 4 ditemukan: "
+                f"A*={res_a['success']}, UCS={res_u['success']}, BFS={res_b['success']}",
+                flush=True,
+            )
             self.assertFalse(res_a["success"])
             self.assertEqual(res_a["path"], [])
             self.assertIsNone(res_a["total_cost"])
             self.assertIsNone(res_a["total_distance_meters"])
 
-            res_u = ucs_search(self.graph, 1, 4)
             self.assertFalse(res_u["success"])
             self.assertEqual(res_u["path"], [])
             self.assertIsNone(res_u["total_cost"])
 
-            res_b = bfs_search(self.graph, 1, 4)
             self.assertFalse(res_b["success"])
             self.assertEqual(res_b["path"], [])
             self.assertIsNone(res_b["total_cost"])

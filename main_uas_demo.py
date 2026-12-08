@@ -29,9 +29,14 @@ from search_engine import (
     ucs_search,
     bfs_search,
     compare_algorithms,
-    verify_all_pairs
+    print_verification_report
 )
-from visualize_campus import plot_campus_network
+
+DEMO_SCENARIOS = (
+    ("Jarak Dekat", 1, 4),
+    ("Jarak Menengah", 10, 18),
+    ("Jarak Jauh Lintas Kampus", 1, 29),
+)
 
 
 def print_banner(text: str, char: str = "=", width: int = 78):
@@ -114,6 +119,8 @@ def display_scenario_comparison(graph: CampusGraph, scenario_num: int, label: st
 
     # Buat visualisasi gambar rute jika diminta
     if generate_plot:
+        from visualize_campus import plot_campus_network
+
         out_name = f"rute_skenario_{scenario_num}.png"
         out_path = os.path.join(_current_dir, out_name)
         plot_campus_network(
@@ -188,7 +195,7 @@ def main():
     parser.add_argument(
         "--verify-all",
         action="store_true",
-        help="Menjalankan pengujian komprehensif pada seluruh 1.260 pasangan gedung."
+        help="Menampilkan log setiap pasangan gedung dan ringkasan verifikasi A*, UCS, dan BFS."
     )
     parser.add_argument(
         "--visualize",
@@ -209,18 +216,7 @@ def main():
 
     # Opsi 2: Verifikasi all-pairs
     if args.verify_all:
-        print_banner("PENGUJIAN KOMPREHENSIF ALL-PAIRS (1.260 PASANGAN RUTE KAMPUS)", "#")
-        stats = verify_all_pairs(graph)
-        print(f"Total Pasangan Diuji       : {stats['total_pairs']} pasangan")
-        print(f"Pasangan Sukses (Terhubung): {stats['both_successful']} pasangan (100.0%)")
-        print(f"Ketidaksesuaian Biaya      : {stats['cost_mismatches']} mismatch (A* 100% Cocok dengan UCS)")
-        print(f"A* Ekspansi Lebih Sedikit  : {stats['astar_fewer']} pasangan ({stats['astar_fewer']/stats['both_successful']*100:.1f}%)")
-        print(f"A* Ekspansi Sama Banyak    : {stats['astar_equal']} pasangan ({stats['astar_equal']/stats['both_successful']*100:.1f}%)")
-        print(f"Total Simpul Diekspansi A* : {stats['total_exp_astar']} simpul (rata-rata {stats['total_exp_astar']/stats['both_successful']:.1f}/rute)")
-        print(f"Total Simpul Diekspansi UCS: {stats['total_exp_ucs']} simpul (rata-rata {stats['total_exp_ucs']/stats['both_successful']:.1f}/rute)")
-        print(f"Penghematan Simpul A*      : {stats['reduction_pct']}% lebih efisien dari UCS")
-        print(f"Rute BFS Suboptimal Jarak  : {stats['bfs_suboptimal_count']} pasangan ({stats['bfs_suboptimal_pct']}%) terbukti tidak optimal")
-        print("=" * 78)
+        print_verification_report(graph)
         return
 
     # Opsi 3: Pencarian Rute Kustom CLI
@@ -260,6 +256,8 @@ def main():
         print("=" * 78)
 
         if args.visualize and res_a["success"]:
+            from visualize_campus import plot_campus_network
+
             out_file = os.path.join(_current_dir, "rute_kustom.png")
             plot_campus_network(
                 graph,
@@ -286,15 +284,8 @@ def main():
     print("=" * 78)
     print()
 
-    # Eksekusi 3 Skenario Nyata
-    # 1. Jarak Dekat: Mabna Farobi (1) -> Kantin Al-Kautsar (4)
-    display_scenario_comparison(graph, 1, "Jarak Dekat", 1, 4, generate_plot=True)
-
-    # 2. Jarak Menengah: Pos Satpam Ma'had (10) -> Fak. Saintek (18)
-    display_scenario_comparison(graph, 2, "Jarak Menengah", 10, 18, generate_plot=True)
-
-    # 3. Jarak Jauh Lintas Kampus: Mabna Farobi (1) -> Gedung SC / Ma'had Putri (29)
-    display_scenario_comparison(graph, 3, "Jarak Jauh Lintas Kampus", 1, 29, generate_plot=True)
+    for number, (label, start, goal) in enumerate(DEMO_SCENARIOS, 1):
+        display_scenario_comparison(graph, number, label, start, goal, generate_plot=True)
 
     # Demonstrasi Penutupan Jalan Dinamis (Dynamic Obstacle)
     demo_dynamic_road_closure(graph)

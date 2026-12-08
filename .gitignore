@@ -24,9 +24,11 @@ venv.bak/
 ~$*.xls
 
 # =============================================================================
-# TEMPORARY TEST RENDERS (Ad-hoc)
+# GENERATED CLI MAPS
 # =============================================================================
-rute_kustom.png
+/rute_kustom.png
+/rute_skenario_[123].png
+/peta_kampus_rute.png
 
 # =============================================================================
 # IDE & EDITOR SETTINGS
